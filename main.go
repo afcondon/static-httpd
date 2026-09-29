@@ -10,6 +10,17 @@
 // Build:  go build -o static-httpd main.go
 // Run:    ./static-httpd -port 3040 -root /abs/path/to/site/public
 //
+// Several apps on one origin (the Atlantis pages share localStorage and
+// BroadcastChannel only within one origin, and the port is part of it):
+//
+//	./static-httpd -port 3023 -root triggerfish/public \
+//	  -mount /conspicillum/=conspicillum/public \
+//	  -proxy /api/=http://localhost:3029 -proxy /quadrat.=http://localhost:3029
+//
+// -mount serves a directory under a path prefix, the prefix stripped. -proxy
+// passes any path starting with the prefix to another server, the path kept
+// whole, so a page that fetches absolute "/api/..." still reaches its backend.
+//
 // Single file, stdlib only — `go build main.go` needs no go.mod.
 package main
 
@@ -18,16 +29,40 @@ import (
 	"log"
 	"mime"
 	"net/http"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 )
+
+// pairs is a repeatable "prefix=target" flag.
+type pairs [][2]string
+
+func (p *pairs) String() string { return "" }
+
+func (p *pairs) Set(v string) error {
+	k, t, ok := strings.Cut(v, "=")
+	if !ok || !strings.HasPrefix(k, "/") {
+		return &flagErr{v}
+	}
+	*p = append(*p, [2]string{k, t})
+	return nil
+}
+
+type flagErr struct{ v string }
+
+func (e *flagErr) Error() string { return "want /prefix=target, got " + e.v }
 
 func main() {
 	port := flag.Int("port", 8080, "TCP port to listen on")
 	root := flag.String("root", ".", "directory to serve")
 	spa := flag.Bool("spa", false, "single-page-app fallback: serve index.html for paths that don't resolve to a file")
+	var mounts, proxies pairs
+	flag.Var(&mounts, "mount", "serve a directory under a path prefix: /prefix/=dir (repeatable)")
+	flag.Var(&proxies, "proxy", "pass paths starting with a prefix to a server, path kept: /prefix=http://host:port (repeatable)")
 	flag.Parse()
 
 	// Allow PORT/ROOT from the environment too, so a launcher can pass either
@@ -54,7 +89,28 @@ func main() {
 	_ = mime.AddExtensionType(".mjs", "text/javascript")
 
 	fs := http.FileServer(http.Dir(abs))
-	handler := withLogging(serveOr(abs, *spa, fs))
+	mux := http.NewServeMux()
+	mux.Handle("/", serveOr(abs, *spa, fs))
+	for _, m := range mounts {
+		dir, err := filepath.Abs(m[1])
+		if err != nil {
+			log.Fatalf("static-httpd: bad mount %q: %v", m[1], err)
+		}
+		if fi, err := os.Stat(dir); err != nil || !fi.IsDir() {
+			log.Fatalf("static-httpd: mount is not a directory: %s", dir)
+		}
+		prefix := strings.TrimSuffix(m[0], "/") + "/"
+		mux.Handle(prefix, http.StripPrefix(strings.TrimSuffix(prefix, "/"), http.FileServer(http.Dir(dir))))
+		log.Printf("static-httpd: mount %s -> %s", prefix, dir)
+	}
+	handler := withLogging(withProxies(proxies, mux))
+
+	// A proxied request (a card write, a harvest) can outlast any fixed write
+	// deadline, so there is none when this server fronts another.
+	write := 60 * time.Second
+	if len(proxies) > 0 {
+		write = 0
+	}
 
 	addr := ":" + strconv.Itoa(*port)
 	log.Printf("static-httpd: serving %s on %s (spa=%v)", abs, addr, *spa)
@@ -62,7 +118,7 @@ func main() {
 		Addr:         addr,
 		Handler:      handler,
 		ReadTimeout:  15 * time.Second,
-		WriteTimeout: 60 * time.Second,
+		WriteTimeout: write,
 	}
 	log.Fatal(srv.ListenAndServe())
 }
@@ -83,6 +139,37 @@ func serveOr(root string, spa bool, fs http.Handler) http.Handler {
 			}
 		}
 		fs.ServeHTTP(w, r)
+	})
+}
+
+// withProxies sends a request whose path starts with a proxy prefix to that
+// proxy's server, unchanged; everything else goes to next. The first matching
+// prefix wins, in the order given.
+func withProxies(proxies pairs, next http.Handler) http.Handler {
+	type route struct {
+		prefix string
+		proxy  *httputil.ReverseProxy
+	}
+	var routes []route
+	for _, p := range proxies {
+		u, err := url.Parse(p[1])
+		if err != nil || u.Host == "" {
+			log.Fatalf("static-httpd: bad proxy target %q", p[1])
+		}
+		rp := httputil.NewSingleHostReverseProxy(u)
+		// Stream at once: an audio or peaks response should not wait for a buffer.
+		rp.FlushInterval = -1
+		routes = append(routes, route{p[0], rp})
+		log.Printf("static-httpd: proxy %s* -> %s", p[0], u)
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		for _, rt := range routes {
+			if strings.HasPrefix(r.URL.Path, rt.prefix) {
+				rt.proxy.ServeHTTP(w, r)
+				return
+			}
+		}
+		next.ServeHTTP(w, r)
 	})
 }
 

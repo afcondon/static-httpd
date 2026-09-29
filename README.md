@@ -32,11 +32,22 @@ Flags (env `PORT` / `ROOT` also honoured; flags win):
 | `-port` | `8080`  | TCP port to listen on                                         |
 | `-root` | `.`     | directory to serve                                            |
 | `-spa`  | `false` | serve `index.html` for paths that don't resolve to a file     |
+| `-mount` | — | `/prefix/=dir`: serve a directory under a prefix, prefix stripped. Repeatable |
+| `-proxy` | — | `/prefix=http://host:port`: pass matching paths to a server, path kept whole. Repeatable |
+
+`-mount` and `-proxy` put several apps on **one origin**, which is what lets
+their pages share `localStorage` and `BroadcastChannel`. The Atlantis rig uses
+them on `:3023` (Bosun's `fixtures/atlantis/compose.yml`, `triggerfish-frontend`).
+With any `-proxy` there is no write deadline, since a proxied request can be long.
 
 The polyglot site uses hash routing, so `-spa` is off by default; turn it on for
 a path-routed SPA that needs deep-link fallback.
 
 ## Where it's wired
+
+- **Atlantis** (`:3023`): Triggerfish at the root, Conspicillum mounted at
+  `/conspicillum/`, and Quadrat's page and `/api/*` proxied to the Friends
+  server on `:3029`.
 
 Bosun's `fixtures/polyglot-up` deployment launches the `website` role with this
 binary instead of `npx serve` (see that fixture's `startCommand`). Build the
