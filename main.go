@@ -103,7 +103,7 @@ func main() {
 		mux.Handle(prefix, http.StripPrefix(strings.TrimSuffix(prefix, "/"), http.FileServer(http.Dir(dir))))
 		log.Printf("static-httpd: mount %s -> %s", prefix, dir)
 	}
-	handler := withLogging(withProxies(proxies, mux))
+	handler := withLogging(withProxies(proxies, revalidate(mux)))
 
 	// A proxied request (a card write, a harvest) can outlast any fixed write
 	// deadline, so there is none when this server fronts another.
@@ -169,6 +169,18 @@ func withProxies(proxies pairs, next http.Handler) http.Handler {
 				return
 			}
 		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// revalidate makes a browser ask before reusing a file it holds. With only
+// Last-Modified and no Cache-Control a browser may reuse a file for a tenth of
+// its age without asking, so a page could run a fresh bundle against a stale
+// module beside it (a geode-web pull, 2026-12-11). Asking costs a 304; the
+// proxied apps set their own headers, so this wraps the files alone.
+func revalidate(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-cache")
 		next.ServeHTTP(w, r)
 	})
 }
