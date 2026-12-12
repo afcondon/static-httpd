@@ -1,14 +1,16 @@
-// static-httpd — a single-binary static file server for the polyglot site.
+// static-httpd — a single-binary static file server.
 //
-// Replaces `python3 -m http.server` / `npx serve` in the dev + deploy fixtures.
-// The point is dependency removal on the target box: this compiles to one static
-// Go binary with no runtime — no python version/PATH/permissions drift, no node
-// fetch. Plain stdlib `http.FileServer` already handles content-types, byte
-// ranges, conditional GET (If-Modified-Since / ETag), directory index.html and
-// path-traversal safety, so there is nothing to reinvent.
+// It began as the polyglot site's file server, replacing `python3 -m
+// http.server` / `npx serve` (that site is retired, 2026-12-12). It now serves
+// the Atlantis rig's one origin (:3023) and Minard's frontend. The point is
+// dependency removal on the target box: one static Go binary with no runtime,
+// so no python version/PATH/permissions drift and no node fetch. Plain stdlib
+// `http.FileServer` already handles content-types, byte ranges, conditional
+// GET (If-Modified-Since / ETag), directory index.html and path-traversal
+// safety, so there is nothing to reinvent.
 //
-// Build:  go build -o static-httpd main.go
-// Run:    ./static-httpd -port 3040 -root /abs/path/to/site/public
+// Build:  go build -o static-httpd .
+// Run:    ./static-httpd -port 3040 -root /abs/path/to/public
 //
 // Several apps on one origin (the Atlantis pages share localStorage and
 // BroadcastChannel only within one origin, and the port is part of it):
@@ -21,7 +23,7 @@
 // passes any path starting with the prefix to another server, the path kept
 // whole, so a page that fetches absolute "/api/..." still reaches its backend.
 //
-// Single file, stdlib only — `go build main.go` needs no go.mod.
+// Single file, stdlib only; `go build main.go` works without the go.mod too.
 package main
 
 import (
