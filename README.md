@@ -67,3 +67,7 @@ Proxied responses keep whatever their own server sends.
 - **Conspicillum**'s `make serve`.
 
 Each runs `./static-httpd` from this directory, so build the binary first.
+
+## Licence
+
+MIT. See `LICENSE`.
